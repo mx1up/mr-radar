@@ -51,22 +51,43 @@ func parseLine(_ line: String) -> Item {
 }
 
 /// Plugin output → (menu bar title, menu items).
+/// Each `--` prefix is one submenu level deeper; `---`, `-----`, … are separators at level 0, 1, …
+/// (the same rules as parse_menu in mr-radar.2m.py).
 func parseOutput(_ output: String) -> (title: String, items: [Item]) {
     let lines = output.components(separatedBy: "\n").filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
     let body = lines.firstIndex(where: { $0.trimmingCharacters(in: .whitespaces) == "---" }) ?? lines.count
     let title = lines.first.map { parseLine($0).text } ?? ""
-    var items: [Item] = []
+    var flat: [(depth: Int, item: Item)] = []
+    var deepest = 0  // a line can be at most one level below the item before it
     for line in lines.dropFirst(min(body + 1, lines.count)) {
-        if line.trimmingCharacters(in: .whitespaces) == "---" {
-            items.append(Item(isSeparator: true))
-        } else if line.hasPrefix("--") {
-            guard !items.isEmpty, !items[items.count - 1].isSeparator else { continue }
-            items[items.count - 1].children.append(parseLine(String(line.dropFirst(2))))
-        } else {
-            items.append(parseLine(line))
+        if line.count >= 3, line.count % 2 == 1, line.allSatisfy({ $0 == "-" }) {
+            let depth = min((line.count - 3) / 2, deepest)
+            flat.append((depth, Item(isSeparator: true)))
+            deepest = depth
+            continue
         }
+        var dashes = 0
+        while line.dropFirst(dashes * 2).hasPrefix("--") { dashes += 1 }
+        let depth = min(dashes, deepest)
+        flat.append((depth, parseLine(String(line.dropFirst(dashes * 2)))))
+        deepest = depth + 1
     }
-    return (title, items)
+    return (title, tree(flat[...], depth: 0))
+}
+
+/// (depth, item) lines → items with their submenus.
+func tree(_ flat: ArraySlice<(depth: Int, item: Item)>, depth: Int) -> [Item] {
+    var items: [Item] = []
+    var i = flat.startIndex
+    while i < flat.endIndex {
+        var item = flat[i].item
+        var end = i + 1
+        while end < flat.endIndex, flat[end].depth > depth { end += 1 }
+        item.children = tree(flat[(i + 1)..<end], depth: depth + 1)
+        items.append(item)
+        i = end
+    }
+    return items
 }
 
 /// `param1`, `param2`, … in order, up to the first gap.
@@ -339,6 +360,31 @@ func selftest() {
     check(items[5].children.map { $0.params["checked"] } == ["false", "true"], "checked")
     check(arguments(items[5].children[1].params) == ["--red-after", "60"], "submenu params")
     check(arguments(["param1": "a", "param3": "c"]) == ["a"], "params stop at the first gap")
+
+    let nested = parseOutput("""
+    x
+    ---
+    Help
+    --Reviews
+    --🔴 Not approved
+    -----
+    --More
+    ----Deep | href=https://d
+    ----Deeper
+    --Open the README | href=https://r
+    ---
+    ----Orphan
+    Refresh | refresh=true
+    """).items
+    check(nested.map(\.text) == ["Help", "", "Orphan", "Refresh"], "top level: \(nested.map(\.text))")
+    let help = nested[0].children
+    check(help.map(\.text) == ["Reviews", "🔴 Not approved", "", "More", "Open the README"] && help[2].isSeparator,
+          "----- is a separator inside the submenu: \(help.map(\.text))")
+    check(help[3].children.map(\.text) == ["Deep", "Deeper"] && help[3].children[0].params["href"] == "https://d",
+          "---- is two levels deep: \(help[3])")
+    check(help[4].params["href"] == "https://r" && help[4].children.isEmpty, "back up one level: \(help[4])")
+    check(nested[1].isSeparator, "--- after a submenu is a top-level separator")
+    check(nested[2].children.isEmpty, "a line cannot be deeper than one below the line before it: \(nested[2])")
 
     let locked = parseOutput("🔒 MR\n---\nNot logged in to GitLab\nLog in… | bash=/opt/homebrew/bin/glab param1=auth param2=login terminal=true refresh=true\n")
     check(locked.title == "🔒 MR" && locked.items.count == 2 && locked.items[1].params["terminal"] == "true", "\(locked)")
