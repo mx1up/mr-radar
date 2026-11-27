@@ -63,6 +63,7 @@ The build script runs the tests, copies the app to `~/Applications` and opens it
 The first launch asks for permission to send notifications for "MR Radar".
 The menu item "Launch at login" starts the app when you log in.
 The script is copied into the app, so run `git pull` and `native/build.sh --install` again to update.
+See [Updates](#updates).
 
 ## Windows
 
@@ -198,6 +199,7 @@ When that release is newer than the running version, the menu shows `⬆️ Upda
 On the Mac, a click runs `git pull` in the plugin folder, and SwiftBar then runs the new version.
 The pull fails when you changed files in that folder. The notification then shows the git error.
 On Windows, a click opens the release page. Download the new `mr-radar.exe` and replace the old one.
+The native Mac app asks GitHub too, and a click opens the release page. Run `git pull` and `native/build.sh --install` to update.
 
 ## How it works
 

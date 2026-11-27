@@ -24,6 +24,8 @@ from urllib.parse import quote, urlencode
 from urllib.request import urlopen
 
 WINDOWS = sys.platform == "win32"
+# run by the native Mac app (native/MRRadar.swift): the script sits inside the app, not in a git clone
+NATIVE = not WINDOWS and bool(os.environ.get("MR_RADAR_NATIVE"))
 # SwiftBar runs plugins without Homebrew on the PATH: Apple Silicon, then Intel.
 GLAB = (shutil.which("glab") if WINDOWS else shutil.which("glab", path="/opt/homebrew/bin:/usr/local/bin")) or "glab"
 CACHE = (pathlib.Path(os.environ.get("LOCALAPPDATA") or pathlib.Path.home() / "AppData/Local") / "mr-radar"
@@ -252,7 +254,7 @@ def render(me, rows, red_after=RED_AFTER, own=(), hide_approved=False, repos=(),
     lines += [f"⚠️ {r}: not found | {run_self('--open', REPOS)} terminal=false" for r in missing]
     lines.append("---")
     if update:  # the Mac pulls the plugin folder, Windows downloads a new .exe
-        lines.append(f"⬆️ Update to {update} | " + (f"href={RELEASES}" if WINDOWS
+        lines.append(f"⬆️ Update to {update} | " + (f"href={RELEASES}" if WINDOWS or NATIVE
                                                    else f"{run_self('--update')} terminal=false refresh=true"))
     lines += [f"Open GitLab dashboard | href={DASHBOARD.format(me)}",
               f"Open my merge requests | href={MY_DASHBOARD.format(me)}",
@@ -296,7 +298,7 @@ def notify(text, href=None):
         return
     # The host app sends the alert, so a click opens href; an osascript alert would open Script Editor
     params = {"plugin": "mr-radar", "title": "MR Radar", "body": text, **({"href": href} if href else {})}
-    if os.environ.get("MR_RADAR_NATIVE"):  # the native app reads these lines from stderr
+    if NATIVE:  # the native app reads these lines from stderr
         print(NOTIFY_PREFIX + json.dumps(params), file=sys.stderr)
         return
     subprocess.run(["/usr/bin/open", "-g", "swiftbar://notify?" + urlencode(params, quote_via=quote)])
@@ -312,7 +314,7 @@ def newer(tag, than):
 
 def latest_release():
     url = "https://api.github.com/repos/kevalo-be/mr-radar/releases/latest"
-    if WINDOWS:
+    if WINDOWS or NATIVE:
         with urlopen(url, timeout=10) as answer:
             return json.load(answer)["tag_name"]
     # the Mac runs from a git clone: its newest tag is the newest release
@@ -653,14 +655,21 @@ def selftest():
         assert mine({**draft, "draft": False}) == ("🔴", [thread])
     finally:
         globals()["api"] = real_api
-    os.environ["MR_RADAR_NATIVE"] = "1"
-    err = io.StringIO()
-    with contextlib.redirect_stderr(err):
-        notify('Review: "x"', "https://gitlab.com/g/p/-/merge_requests/1")
-    os.environ.pop("MR_RADAR_NATIVE")
-    line, = err.getvalue().splitlines()
-    assert line.startswith(NOTIFY_PREFIX), "the native app gets the alert on stderr: " + line
-    assert json.loads(line[len(NOTIFY_PREFIX):])["href"] == "https://gitlab.com/g/p/-/merge_requests/1", line
+    if not WINDOWS:  # the native app is a Mac app
+        real_native = globals()["NATIVE"]
+        globals()["NATIVE"] = True
+        try:
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                notify('Review: "x"', "https://gitlab.com/g/p/-/merge_requests/1")
+            native_update = next(l for l in render("me", [], update="v99.0.0").splitlines() if l.startswith("⬆️"))
+        finally:
+            globals()["NATIVE"] = real_native
+        line, = err.getvalue().splitlines()
+        assert line.startswith(NOTIFY_PREFIX), "the native app gets the alert on stderr: " + line
+        assert json.loads(line[len(NOTIFY_PREFIX):])["href"] == "https://gitlab.com/g/p/-/merge_requests/1", line
+        assert native_update.endswith(f"href={RELEASES}"), \
+            "the native app has no git clone to pull: the update item opens the release page: " + native_update
     print("selftest ok")
 
 
