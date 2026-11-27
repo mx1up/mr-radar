@@ -14,6 +14,17 @@ On Windows, MR Radar runs in the system tray. See [Windows](#windows).
 | 🔒 | You are not logged in to GitLab. |
 | ⚠️ | GitLab could not be reached. |
 
+After the title, a merge request can show how far your review is:
+
+| Icon | Meaning |
+|---|---|
+| ↩️ 2 | 2 open threads you wrote in have an answer from someone else. The last comment is not yours. |
+| 📝 | You posted review comments. Only on 🔴 and ⚪: an approved merge request is reviewed already. |
+| ✏️ | You have draft comments that you have not posted yet. Only on 🔴 and ⚪. |
+
+A merge request without one of these icons is one you have not touched yet.
+Inside one colour, merge requests with answers come first, then 📝, ✏️, and untouched ones. Each group starts with the oldest update.
+
 The "Help" submenu in the menu lists these icons too.
 
 The menu bar shows the number of 🔴 and 🟠 merge requests you review or follow, for example `🔴 2 🟠 1`.
@@ -23,6 +34,7 @@ Draft merge requests are not listed.
 Click a merge request to open it in the browser.
 
 You get a macOS notification when a merge request you review or follow turns 🔴 or 🟠.
+You also get one when someone answers your threads, one per merge request: replies posted together as one review give one notification.
 You also get one notification when you are logged out.
 
 ## Install

@@ -64,6 +64,9 @@ HELP = [
     "🟠 Approved by you, but new commits were pushed since",
     "⚪ Not approved by you, younger than the Red after time",
     "🟢 Approved by you, nothing pushed since",
+    "📝 You posted review comments",
+    "✏️ You have draft comments, not posted yet",
+    "↩️ Replies to your threads that wait for your answer",
     "---",
     "My merge requests",
     "🔴 Has open comments",
@@ -104,13 +107,41 @@ def api(path, attempts=3):
 
 
 def colour(mr, me, red_after):
+    """The icon of an MR you review. Also stores your review progress on the MR as mr["mr_radar"]."""
     base = f"projects/{mr['project_id']}/merge_requests/{mr['iid']}"
     approved_at = next((a["approved_at"] for a in api(f"{base}/approvals")["approved_by"]
                         if a["user"]["username"] == me), None)
+    # shortcut: reads the first 100 threads only, paginate if an MR ever has more
+    posted, replies = progress(api(f"{base}/discussions?per_page=100"), me)
+    review = "posted" if posted else None
+    if not posted and not approved_at and api(f"{base}/draft_notes"):  # only your own drafts
+        review = "draft"
+    mr["mr_radar"] = {"review": review, "replies": replies}
     if not approved_at:
         return "🔴" if is_older(mr["created_at"], red_after) else "⚪"
     last_push = max(v["created_at"] for v in api(f"{base}/versions"))
     return "🟠" if last_push > approved_at else "🟢"
+
+
+def progress(discussions, me):
+    """(you posted a comment, ids of the last comment of each open thread of yours that someone else answered)."""
+    posted, replies = False, []
+    for d in discussions:
+        notes = [n for n in d["notes"] if not n.get("system")]  # "added 2 commits" and the like
+        if not any(n["author"]["username"] == me for n in notes):
+            continue
+        posted = True
+        if d in open_threads([d]) and notes[-1]["author"]["username"] != me:
+            replies.append(notes[-1]["id"])
+    return posted, replies
+
+
+def review_key(row):
+    """Sorts reviews by colour, then replies waiting, posted, draft, untouched, then the oldest update first."""
+    icon, mr = row
+    state = mr.get("mr_radar", {})  # missing in a last-fetch file of an older version
+    rank = 0 if state.get("replies") else {"posted": 1, "draft": 2}.get(state.get("review"), 3)
+    return ORDER[icon], rank, mr["updated_at"]
 
 
 def open_threads(discussions):
@@ -207,8 +238,14 @@ def open_file(path):
 
 
 def mr_line(icon, mr):
-    return (f"{icon} {short(mr['title'])} | href={mr['web_url']} "
-            + tip(f"{mr['references']['full']} · {mr['author']['name']}"))
+    state = mr.get("mr_radar", {})  # missing in a last-fetch file of an older version
+    n = len(state.get("replies", []))
+    suffix = f" ↩️ {n}" if n else ""
+    if icon in ("🔴", "⚪"):  # an approved MR is reviewed already
+        suffix += {"posted": " 📝", "draft": " ✏️"}.get(state.get("review"), "")
+    replies = f" · {n} repl{'y' if n == 1 else 'ies'}" if n else ""
+    return (f"{icon} {short(mr['title'])}{suffix} | href={mr['web_url']} "
+            + tip(f"{mr['references']['full']} · {mr['author']['name']}{replies}"))
 
 
 def render(me, rows, red_after=RED_AFTER, own=(), hide_approved=False, repos=(), missing=(), repeat=True,
@@ -220,7 +257,7 @@ def render(me, rows, red_after=RED_AFTER, own=(), hide_approved=False, repos=(),
     if not rereview:
         rows = [("🟢" if icon == "🟠" else icon, mr) for icon, mr in rows]
         repos = [("🟢" if icon == "🟠" else icon, mr) for icon, mr in repos]
-    rows = sorted(rows, key=lambda r: (ORDER[r[0]], r[1]["updated_at"]))
+    rows = sorted(rows, key=review_key)
     if not repeat:
         in_rows = {mr["id"] for _, mr in rows}
         repos = [r for r in repos if r[1]["id"] not in in_rows]
@@ -250,7 +287,7 @@ def render(me, rows, red_after=RED_AFTER, own=(), hide_approved=False, repos=(),
         groups.setdefault(mr["references"]["full"].split("!")[0], []).append((icon, mr))
     for path, group in groups.items():
         lines.append(f"📁 {path} | href=https://gitlab.com/{path}/-/merge_requests")
-        lines += [mr_line(icon, mr) for icon, mr in sorted(group, key=lambda r: (ORDER[r[0]], r[1]["updated_at"]))]
+        lines += [mr_line(icon, mr) for icon, mr in sorted(group, key=review_key)]
     lines += [f"⚠️ {r}: not found | {run_self('--open', REPOS)} terminal=false" for r in missing]
     lines.append("---")
     if update:  # the Mac pulls the plugin folder, Windows downloads a new .exe
@@ -284,6 +321,19 @@ def thread_news(own, me, known):
         n = 0 if known is None else len(set(others) - set(known))
         if n:
             texts.append((f"{'New comment' if n == 1 else f'{n} new comments'}: {mr['title']}", mr["web_url"]))
+    return texts, ids
+
+
+def reply_news(rows, known):
+    """known: reply ids from the last run, None on the first run. Returns (notifications, reply ids).
+    One notification per MR, so replies posted together as one review notify once."""
+    ids, texts = [], []
+    for _, mr in rows:
+        replies = mr.get("mr_radar", {}).get("replies", [])
+        ids += replies
+        n = 0 if known is None else len(set(replies) - set(known))
+        if n:
+            texts.append((f"{'New reply' if n == 1 else f'{n} replies'}: {mr['title']}", mr["web_url"]))
     return texts, ids
 
 
@@ -422,7 +472,10 @@ def fetch(hide_approved, repeat, rereview):
     texts, thread_ids = thread_news(own_rows, me, state.get("threads"))
     for text, href in texts:
         notify(text, href)
-    STATE.write_text(json.dumps({"seen": list(todo), "threads": thread_ids, "logged_in": True}))
+    texts, reply_ids = reply_news(rows, state.get("replies"))
+    for text, href in texts:
+        notify(text, href)
+    STATE.write_text(json.dumps({"seen": list(todo), "threads": thread_ids, "replies": reply_ids, "logged_in": True}))
     return menu
 
 
@@ -470,6 +523,34 @@ def selftest():
         "your own thread t2 never notifies"
     assert thread_news(news, "me", ["t1", "t3", "t4"])[0] == []
     assert len(thread_news(news, "me", [])[0]) == 2, "an empty list is a run without threads, not a first run"
+    n = lambda i, who, system=False: {"id": i, "author": {"username": who}, "system": system,
+                                      "resolvable": True, "resolved": False}
+    talk = lambda *notes, resolved=False: {"notes": [{**notes[0], "resolved": resolved}, *notes[1:]]}
+    assert progress([], "me") == (False, []), "an MR nobody commented on is untouched"
+    assert progress([talk(n(1, "bob"))], "me") == (False, []), "a thread of someone else is not your review"
+    assert progress([talk(n(1, "me"))], "me") == (True, []), "your thread without an answer waits for nothing"
+    assert progress([talk(n(1, "me"), n(2, "bob"))], "me") == (True, [2]), "bob answered your thread"
+    assert progress([talk(n(1, "bob"), n(2, "me"), n(3, "ann"))], "me") == (True, [3]), \
+        "a thread you took part in counts too"
+    assert progress([talk(n(1, "me"), n(2, "bob"), n(3, "me"))], "me") == (True, []), "you answered last"
+    assert progress([talk(n(1, "me"), n(2, "bob"), resolved=True)], "me") == (True, []), "a resolved thread waits not"
+    assert progress([talk(n(1, "me"), n(2, "bob"), n(3, "bob", system=True))], "me") == (True, [2]), \
+        "a system note is not an answer"
+    assert progress([talk(n(1, "me", system=True))], "me") == (False, []), "a system note is not your review"
+    marked = lambda i, title, review=None, replies=(): {**mr(i, title, "1"),
+                                                        "mr_radar": {"review": review, "replies": list(replies)}}
+    reviews = render("me", [("🔴", marked(11, "untouched")), ("🔴", marked(12, "draft", "draft")),
+                            ("🔴", marked(13, "posted", "posted")), ("🔴", marked(14, "answered", "posted", [7, 8])),
+                            ("🟢", marked(15, "approved", "posted", [9])), ("🔴", mr(16, "old cache", "2"))]).splitlines()
+    assert [l.split(" | ")[0] for l in reviews[2:8]] == [
+        "🔴 answered ↩️ 2 📝", "🔴 posted 📝", "🔴 draft ✏️", "🔴 untouched", "🔴 old cache", "🟢 approved ↩️ 1"], \
+        "replies first, then posted, draft and untouched, no pencil on an approved MR: " + str(reviews)
+    assert reviews[2].endswith('tooltip="g/p!1 · A · 2 replies"'), reviews[2]
+    asked = [("🔴", marked(17, "one", replies=[1, 2, 3])), ("🔴", marked(18, "two", replies=[4]))]
+    assert reply_news(asked, None) == ([], [1, 2, 3, 4]), "the first run only remembers the replies"
+    assert reply_news(asked, [4]) == ([("3 replies: one", "u")], [1, 2, 3, 4]), "replies posted together notify once"
+    assert reply_news(asked, [1, 2, 3]) == ([("New reply: two", "u")], [1, 2, 3, 4])
+    assert reply_news(asked, [1, 2, 3, 4])[0] == []
     assert "Open my merge requests | href=https://gitlab.com/dashboard/merge_requests?author_username=me" in menu
     with tempfile.TemporaryDirectory() as tmp:
         path = pathlib.Path(tmp) / "sub/people"
@@ -581,7 +662,8 @@ def selftest():
     assert [c["title"] for c in red["children"]] == list(RED_AFTER_CHOICES), red
     assert [c["params"]["checked"] for c in red["children"]].count("true") == 1
     help_menu = next(n for n in items if n and n["title"] == "Help")
-    assert len(help_menu["children"]) == len(HELP) and help_menu["children"][5] is None, "--- in Help is a separator"
+    assert len(help_menu["children"]) == len(HELP) and help_menu["children"][HELP.index("---")] is None, \
+        "--- in Help is a separator"
     assert all(n is None or not n["title"].startswith("-") for n in flat), "no item keeps a -- prefix"
     windows = parse_menu('x\n---\nEdit people… | bash="C:\\Users\\A B\\mr-radar.exe" param1=--open '
                          'param2="C:\\Users\\A B\\.config\\mr-radar\\people" terminal=false')[1][0]["params"]
