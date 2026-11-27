@@ -8,6 +8,8 @@
 # <xbar.abouturl>https://github.com/kevalo-be/mr-radar</xbar.abouturl>
 # <swiftbar.hideRunInTerminal>true</swiftbar.hideRunInTerminal>
 # <swiftbar.hideDisablePlugin>true</swiftbar.hideDisablePlugin>
+import contextlib
+import io
 import json
 import os
 import pathlib
@@ -75,6 +77,7 @@ HELP = [
     "---",
     "Open the README | href=https://github.com/kevalo-be/mr-radar#readme",
 ]
+NOTIFY_PREFIX = "mr-radar-notify:"  # a stderr line for the native app (native/MRRadar.swift)
 
 
 class NotLoggedIn(Exception):
@@ -291,8 +294,11 @@ def notify(text, href=None):
         except Exception:  # shortcut: a failing toast is dropped silently, log it if toasts go missing
             pass
         return
-    # SwiftBar sends the alert, so a click opens href; an osascript alert would open Script Editor
+    # The host app sends the alert, so a click opens href; an osascript alert would open Script Editor
     params = {"plugin": "mr-radar", "title": "MR Radar", "body": text, **({"href": href} if href else {})}
+    if os.environ.get("MR_RADAR_NATIVE"):  # the native app reads these lines from stderr
+        print(NOTIFY_PREFIX + json.dumps(params), file=sys.stderr)
+        return
     subprocess.run(["/usr/bin/open", "-g", "swiftbar://notify?" + urlencode(params, quote_via=quote)])
 
 
@@ -647,6 +653,14 @@ def selftest():
         assert mine({**draft, "draft": False}) == ("🔴", [thread])
     finally:
         globals()["api"] = real_api
+    os.environ["MR_RADAR_NATIVE"] = "1"
+    err = io.StringIO()
+    with contextlib.redirect_stderr(err):
+        notify('Review: "x"', "https://gitlab.com/g/p/-/merge_requests/1")
+    os.environ.pop("MR_RADAR_NATIVE")
+    line, = err.getvalue().splitlines()
+    assert line.startswith(NOTIFY_PREFIX), "the native app gets the alert on stderr: " + line
+    assert json.loads(line[len(NOTIFY_PREFIX):])["href"] == "https://gitlab.com/g/p/-/merge_requests/1", line
     print("selftest ok")
 
 

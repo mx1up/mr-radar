@@ -2,7 +2,7 @@
 
 A macOS menu bar plugin that lists the open GitLab merge requests where you are a reviewer.
 It also lists your own open merge requests, with their open comments.
-The plugin runs in [SwiftBar](https://github.com/swiftbar/SwiftBar) and refreshes every 2 minutes.
+The plugin runs in [SwiftBar](https://github.com/swiftbar/SwiftBar), or in its own small app, and refreshes every 2 minutes.
 On Windows, MR Radar runs in the system tray. See [Windows](#windows).
 
 | Icon | Meaning |
@@ -44,6 +44,25 @@ Allow it, because SwiftBar sends the notifications of MR Radar.
 Click a notification to open its merge request.
 
 To update, run `git pull` in `~/swiftbar/mr-radar`.
+
+## Install without SwiftBar
+
+The folder `native` holds a small macOS app that runs the plugin without SwiftBar.
+The app runs the same script and shows the same menu.
+You need the Xcode command line tools to build it (`xcode-select --install`).
+
+```sh
+brew install glab
+glab auth login
+git clone https://github.com/kevalo-be/mr-radar.git
+cd mr-radar
+native/build.sh --install
+```
+
+The build script runs the tests, copies the app to `~/Applications` and opens it.
+The first launch asks for permission to send notifications for "MR Radar".
+The menu item "Launch at login" starts the app when you log in.
+The script is copied into the app, so run `git pull` and `native/build.sh --install` again to update.
 
 ## Windows
 
@@ -209,6 +228,8 @@ A click on "Hide approved by me" redraws the menu from that file, so the menu up
 ```sh
 ./mr-radar.2m.py --selftest
 ```
+
+`native/build.sh` runs this test and the test of the native app.
 
 ## Release the Windows program
 
